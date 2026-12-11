@@ -1,0 +1,387 @@
+---
+title: "Diabetes Status: A Binary Logistic Regression Analysis"
+subtitle: "Categorical Data Analysis | Sultan Qaboos University"
+author: "Mohammed Ahmed Nasser Al Rashdi — collaborative coursework portfolio"
+output:
+  html_document:
+    theme: flatly
+    highlight: tango
+    toc: true
+    toc_float:
+      collapsed: false
+      smooth_scroll: true
+    toc_depth: 3
+    number_sections: true
+    code_folding: show
+    self_contained: true
+    df_print: kable
+---
+
+<style>
+body { color: #24364b; line-height: 1.65; }
+h1, h2, h3 { color: #173954; }
+h2 { border-bottom: 1px solid #dce5ed; padding-bottom: 0.35em; }
+.main-container { max-width: 1150px; }
+.table { font-size: 0.95em; }
+.table th { background: #eaf1f6; color: #173954; }
+.note-panel { background: #f0f5f9; border-left: 4px solid #2c6e91; padding: 12px 16px; margin: 16px 0; }
+</style>
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE,
+                      fig.width = 8, fig.height = 4.7, fig.align = "center",
+                      dpi = 150, out.width = "95%")
+if (!requireNamespace("ggplot2", quietly = TRUE)) {
+  stop("Please install ggplot2 using install.packages('ggplot2') before knitting.")
+}
+library(ggplot2)
+
+navy <- "#173954"
+blue <- "#327A9B"
+teal <- "#168579"
+muted <- "#8394A5"
+
+portfolio_theme <- function() {
+  theme_minimal(base_size = 12) +
+    theme(plot.title = element_text(face = "bold", colour = navy, size = 15),
+          plot.subtitle = element_text(colour = "#53677B", size = 10),
+          axis.title = element_text(colour = navy, face = "bold"),
+          panel.grid.minor = element_blank(),
+          panel.grid.major.x = element_blank(),
+          plot.caption = element_text(colour = "#53677B", hjust = 0),
+          plot.title.position = "plot",
+          legend.position = "bottom")
+}
+
+show_table <- function(x, caption, digits = 3) {
+  knitr::kable(x, format = "html", digits = digits, row.names = FALSE,
+               caption = caption, table.attr = 'class="table table-striped table-hover table-condensed"')
+}
+fmt_pct <- function(x) sprintf("%.1f%%", 100 * x)
+fmt_p <- function(x) format.pval(x, digits = 3, eps = 1e-16)
+```
+
+# Introduction and research objectives
+
+This collaborative Categorical Data Analysis project investigates the association between medical and demographic variables and recorded diabetes status. Binary logistic regression is used because the response has two possible values: 0 (no recorded diabetes) and 1 (recorded diabetes).
+
+The objectives are to explore the data, estimate the adjusted associations of five predictors with diabetes status, interpret odds ratios and confidence intervals, and describe the fitted model's classification performance.
+
+<div class="note-panel">
+**Scope:** This is an educational statistical analysis of historical data. It is not a clinical screening or diagnostic tool and does not estimate future disease incidence.
+</div>
+
+# Dataset description
+
+The original coursework report identifies the source as the Pima Indians Diabetes Database obtained from Kaggle. The dataset contains medical and demographic measurements for female participants. The local CSV is used to reproduce the original analysis; verify the exact source link and redistribution terms before publishing the dataset.
+
+```{r load-data}
+# Place diabetes.csv in the same folder as this R Markdown file.
+if (!file.exists("diabetes.csv")) {
+  stop("Place diabetes.csv in the same folder as diabetes_analysis.Rmd.")
+}
+raw_data <- read.csv("diabetes.csv")
+required_cols <- c("Pregnancies", "Glucose", "BloodPressure", "SkinThickness",
+                   "Insulin", "BMI", "DiabetesPedigreeFunction", "Age", "Outcome")
+stopifnot(all(required_cols %in% names(raw_data)))
+stopifnot(all(raw_data$Outcome[!is.na(raw_data$Outcome)] %in% c(0, 1)))
+
+n_original <- nrow(raw_data)
+show_table(data.frame(Observations = n_original, Variables = ncol(raw_data)),
+           "Original dataset dimensions")
+```
+
+| Variable | Description | Role |
+|:---|:---|:---|
+| Pregnancies | Number of pregnancies | Not included in final model |
+| Glucose | Plasma glucose concentration | Predictor |
+| BloodPressure | Diastolic blood pressure | Predictor |
+| SkinThickness | Triceps skinfold thickness | Used in original cleaning rule |
+| Insulin | Serum insulin measurement | Predictor |
+| BMI | Body mass index | Predictor |
+| DiabetesPedigreeFunction | Diabetes pedigree score | Not included in final model |
+| Age | Age in years | Predictor |
+| Outcome | Recorded diabetes status (0 or 1) | Binary response |
+
+# Data cleaning and preparation
+
+As in the original script, zero measurements in five medical variables are treated as missing values. Rows containing missing values are then excluded using complete-case analysis. A zero pregnancy count is not treated as missing.
+
+```{r data-cleaning}
+data <- raw_data
+cols <- c("Glucose", "BloodPressure", "SkinThickness", "Insulin", "BMI")
+zero_counts <- vapply(data[cols], function(x) sum(x == 0, na.rm = TRUE), integer(1))
+show_table(data.frame(Variable = cols, Zero_measurements = unname(zero_counts)),
+           "Zero measurements before cleaning")
+
+for (v in cols) {
+  data[[v]][!is.na(data[[v]]) & data[[v]] == 0] <- NA
+}
+data <- na.omit(data)
+n_clean <- nrow(data)
+n_removed <- n_original - n_clean
+stopifnot(n_clean > 0)
+
+# Explicit factor levels preserve the original response coding.
+data$Outcome <- factor(data$Outcome, levels = c(0, 1))
+actual <- as.integer(as.character(data$Outcome))
+stopifnot(length(unique(actual)) == 2)
+
+show_table(data.frame(Stage = c("Original dataset", "Complete cases retained", "Rows removed"),
+                      Observations = c(n_original, n_clean, n_removed),
+                      Percentage = fmt_pct(c(1, n_clean/n_original, n_removed/n_original))),
+           "Data cleaning summary")
+```
+
+After cleaning, `r n_clean` of `r n_original` observations remain. The analysis excludes `r n_removed` observations (`r fmt_pct(n_removed/n_original)`). Counts of zero measurements can overlap across variables, so their sum is not the number of removed rows.
+
+# Exploratory data analysis
+
+## Descriptive statistics
+
+```{r descriptive-statistics}
+numeric_vars <- setdiff(required_cols, "Outcome")
+descriptive <- t(vapply(data[numeric_vars], function(x) {
+  c(Minimum = min(x), Q1 = unname(quantile(x, .25)), Median = median(x),
+    Mean = mean(x), SD = sd(x), Q3 = unname(quantile(x, .75)), Maximum = max(x))
+}, numeric(7)))
+show_table(data.frame(Variable = rownames(descriptive), descriptive, row.names = NULL),
+           "Descriptive statistics of the complete cases", digits = 2)
+```
+
+## Distribution of glucose
+
+```{r glucose-histogram}
+ggplot(data, aes(x = Glucose)) +
+  geom_histogram(bins = 18, fill = blue, colour = "white", linewidth = .3) +
+  geom_vline(xintercept = mean(data$Glucose), colour = navy, linetype = "dashed", linewidth = .8) +
+  labs(title = "Distribution of glucose", subtitle = "Complete cases; dashed line shows the sample mean",
+       x = "Glucose measurement", y = "Frequency") + portfolio_theme()
+```
+
+The average glucose measurement in the cleaned sample is `r round(mean(data$Glucose), 2)`. The histogram describes the distribution; it does not, on its own, establish an association with the outcome.
+
+## Distribution of BMI
+
+```{r bmi-histogram}
+ggplot(data, aes(x = BMI)) +
+  geom_histogram(bins = 18, fill = teal, colour = "white", linewidth = .3) +
+  geom_vline(xintercept = mean(data$BMI), colour = navy, linetype = "dashed", linewidth = .8) +
+  labs(title = "Distribution of BMI", subtitle = "Complete cases; dashed line shows the sample mean",
+       x = "BMI measurement", y = "Frequency") + portfolio_theme()
+```
+
+This plot summarizes the recorded BMI measurements in the study sample. The adjusted association with diabetes status is evaluated using the regression model below, not from the histogram alone.
+
+## Distribution of diabetes status
+
+```{r outcome-plot}
+outcome_counts <- data.frame(Status = factor(c("No diabetes", "Diabetes"),
+                                             levels = c("No diabetes", "Diabetes")),
+                             Count = as.integer(table(data$Outcome)))
+outcome_counts$Percentage <- outcome_counts$Count / n_clean
+
+ggplot(outcome_counts, aes(Status, Count, fill = Status)) +
+  geom_col(width = .6, show.legend = FALSE) +
+  geom_text(aes(label = paste0(Count, " (", fmt_pct(Percentage), ")")),
+            vjust = -.5, fontface = "bold", colour = navy) +
+  scale_fill_manual(values = c("No diabetes" = blue, "Diabetes" = teal)) +
+  scale_y_continuous(expand = expansion(mult = c(0, .15))) +
+  labs(title = "Distribution of recorded diabetes status", x = NULL, y = "Frequency") +
+  portfolio_theme()
+```
+
+There are `r sum(actual == 0)` observations without recorded diabetes and `r sum(actual == 1)` with recorded diabetes. The unequal class frequencies make it important to evaluate performance using more than overall accuracy.
+
+# Binary logistic regression
+
+Let $p_i = P(Y_i = 1 \mid X_i)$ denote the fitted probability of recorded diabetes for observation $i$. The original coursework model is
+
+$$
+\log\left(\frac{p_i}{1-p_i}\right) = \beta_0 + \beta_1\,\text{Glucose}_i + \beta_2\,\text{BMI}_i + \beta_3\,\text{Age}_i + \beta_4\,\text{Insulin}_i + \beta_5\,\text{BloodPressure}_i.
+$$
+
+The coefficients are estimated using maximum likelihood. The five predictors are retained exactly as in the original script; no additional variable selection is claimed.
+
+```{r fit-model}
+model <- glm(Outcome ~ Glucose + BMI + Age + Insulin + BloodPressure,
+             data = data, family = binomial(link = "logit"))
+if (!model$converged) stop("The logistic regression did not converge.")
+coefs <- coef(summary(model))
+coef_table <- data.frame(Predictor = rownames(coefs),
+                         Estimate = coefs[, 1], Standard_Error = coefs[, 2],
+                         z_statistic = coefs[, 3], p_value = fmt_p(coefs[, 4]),
+                         Significant_at_5_percent = ifelse(coefs[, 4] < .05, "Yes", "No"),
+                         row.names = NULL)
+show_table(coef_table, "Maximum likelihood coefficient estimates", digits = 5)
+```
+
+The null hypothesis for each coefficient is $H_0: \beta_j = 0$ against $H_A: \beta_j \ne 0$. At the 5% significance level, the fitted model provides evidence of an adjusted association for predictors with $p < 0.05$.
+
+```{r model-summary}
+show_table(data.frame(Observations = nobs(model), Null_deviance = model$null.deviance,
+                      Residual_deviance = deviance(model), AIC = AIC(model)),
+           "Model fit summary", digits = 2)
+```
+
+# Odds ratios and confidence intervals
+
+An odds ratio (OR) is calculated as $\exp(\hat{\beta}_j)$. It describes the multiplicative change in the odds of the recorded outcome for a one-unit increase in a predictor, holding the other predictors constant. An odds ratio is not a change in probability.
+
+```{r odds-ratios}
+odds_ratios <- exp(coef(model))
+# Profile-likelihood intervals, matching the original analysis.
+ci <- suppressMessages(confint(model, level = 0.95))
+or_table <- data.frame(Predictor = names(odds_ratios), OR = unname(odds_ratios),
+                       Lower = exp(ci[, 1]), Upper = exp(ci[, 2]), row.names = NULL)
+or_table <- subset(or_table, Predictor != "(Intercept)")
+or_table$Evidence <- ifelse(or_table$Lower > 1 | or_table$Upper < 1,
+                            "CI excludes 1", "CI includes 1")
+show_table(or_table, "Adjusted odds ratios and 95% profile-likelihood confidence intervals", digits = 4)
+```
+
+## Odds ratio forest plot
+
+```{r forest-plot, fig.height=4.4}
+forest <- or_table
+forest$Predictor <- factor(forest$Predictor, levels = rev(or_table$Predictor))
+forest$Label <- sprintf("%.3f", forest$OR)
+ggplot(forest, aes(x = OR, y = Predictor, colour = Evidence)) +
+  geom_vline(xintercept = 1, linetype = "dashed", colour = muted, linewidth = .8) +
+  geom_segment(aes(x = Lower, xend = Upper, yend = Predictor), linewidth = 1.1) +
+  geom_point(size = 3.5) +
+  scale_colour_manual(values = c("CI excludes 1" = teal, "CI includes 1" = muted)) +
+  scale_x_log10() +
+  labs(title = "Adjusted odds ratios", subtitle = "Points: odds ratios | Lines: 95% confidence intervals",
+       x = "Odds ratio (logarithmic scale)", y = NULL, colour = NULL,
+       caption = "The dashed line indicates OR = 1 (no adjusted association).") +
+  portfolio_theme() + theme(panel.grid.major.x = element_line(colour = "#E1E7ED"),
+                            panel.grid.major.y = element_blank())
+```
+
+## Interpretation
+
+```{r interpretation-values, include=FALSE}
+get_or <- function(v) or_table$OR[match(v, or_table$Predictor)]
+change_odds <- function(v) {
+  change <- 100 * (get_or(v) - 1)
+  paste0(ifelse(change >= 0, "higher", "lower"), " odds by ", sprintf("%.1f%%", abs(change)))
+}
+```
+
+- **Glucose:** A one-unit increase is associated with `r change_odds("Glucose")` of recorded diabetes, holding the other predictors constant.
+- **BMI:** A one-unit increase is associated with `r change_odds("BMI")`, after adjustment for the other predictors.
+- **Age:** Each additional year is associated with `r change_odds("Age")`, holding the other predictors constant.
+- **Insulin and blood pressure:** In the original fitted dataset, neither provides statistically significant evidence of an adjusted association at the 5% level. This does not prove that either variable is unrelated to diabetes in other populations or models.
+
+These are associations in the analysed sample; they do not establish causation. Odds ratios for predictors with different measurement units should not be compared directly as rankings of variable importance.
+
+# Prediction and classification
+
+The fitted model generates probabilities for the same complete cases used to estimate its coefficients. To preserve the original R script, a probability strictly greater than 0.5 is classified as 1; a probability of 0.5 or less is classified as 0.
+
+```{r predictions}
+threshold <- 0.5
+pred_prob <- predict(model, type = "response")
+pred_class <- ifelse(pred_prob > threshold, 1L, 0L)
+```
+
+Individual-level predictions are calculated but are not displayed in the public-facing report; aggregate results are shown instead.
+
+# Model evaluation
+
+## Confusion matrix
+
+```{r confusion-matrix}
+cm <- table(Predicted = factor(pred_class, levels = c(0, 1)),
+            Actual = factor(actual, levels = c(0, 1)))
+show_table(data.frame(Predicted = c("No diabetes (0)", "Diabetes (1)"),
+                      Actual_no_diabetes = as.integer(cm[, "0"]),
+                      Actual_diabetes = as.integer(cm[, "1"])),
+           "In-sample confusion matrix (rows: predicted; columns: actual)")
+
+cm_plot <- as.data.frame(cm)
+cm_plot$Predicted <- factor(cm_plot$Predicted, levels = c("1", "0"),
+                            labels = c("Diabetes (1)", "No diabetes (0)"))
+cm_plot$Actual <- factor(cm_plot$Actual, levels = c("0", "1"),
+                         labels = c("No diabetes (0)", "Diabetes (1)"))
+cm_plot$Text_colour <- ifelse(cm_plot$Freq >= max(cm_plot$Freq) * .55, "white", navy)
+
+ggplot(cm_plot, aes(Actual, Predicted, fill = Freq)) +
+  geom_tile(colour = "white", linewidth = 2) +
+  geom_text(aes(label = Freq, colour = Text_colour), size = 7, fontface = "bold") +
+  scale_colour_identity() +
+  scale_fill_gradient(low = "#E9F2F7", high = navy, name = "Count") +
+  scale_x_discrete(position = "top") +
+  coord_equal() +
+  labs(title = "Confusion matrix", subtitle = "In-sample classification | Threshold = 0.5",
+       x = "Actual status", y = "Predicted status") +
+  portfolio_theme() + theme(panel.grid = element_blank())
+```
+
+## Classification performance
+
+```{r performance-table}
+TN <- as.numeric(cm["0", "0"])
+FP <- as.numeric(cm["1", "0"])
+FN <- as.numeric(cm["0", "1"])
+TP <- as.numeric(cm["1", "1"])
+safe_div <- function(a, b) if (b == 0) NA_real_ else a/b
+accuracy <- safe_div(TP + TN, sum(cm))
+sensitivity <- safe_div(TP, TP + FN)
+specificity <- safe_div(TN, TN + FP)
+precision <- safe_div(TP, TP + FP)
+performance <- data.frame(
+  Metric = c("Accuracy", "Sensitivity (recall)", "Specificity", "Precision"),
+  Formula = c("(TP + TN) / N", "TP / (TP + FN)", "TN / (TN + FP)", "TP / (TP + FP)"),
+  Value = c(accuracy, sensitivity, specificity, precision))
+show_table(transform(performance, Value = fmt_pct(Value)),
+           "Classification performance calculated on the model-fitting sample")
+```
+
+```{r performance-plot, fig.height=4.2}
+performance$Metric <- factor(performance$Metric, levels = rev(performance$Metric))
+ggplot(performance, aes(Value, Metric)) +
+  geom_col(fill = blue, width = .58) +
+  geom_text(aes(label = fmt_pct(Value)), hjust = -.15, colour = navy, fontface = "bold") +
+  scale_x_continuous(breaks = seq(0, 1, .25), labels = function(x) paste0(x * 100, "%"),
+                     limits = c(0, 1.12), expand = c(0, 0)) +
+  labs(title = "Classification performance", subtitle = "Evaluated on the same data used for fitting",
+       x = NULL, y = NULL) + portfolio_theme()
+```
+
+The fitted model correctly classifies `r TP + TN` of `r n_clean` observations, giving **`r fmt_pct(accuracy)` in-sample accuracy**. Sensitivity is `r fmt_pct(sensitivity)` and specificity is `r fmt_pct(specificity)`. At the chosen threshold, the model identifies `r TP` of the `r TP + FN` observations with recorded diabetes and misses `r FN` of them. It identifies observations without recorded diabetes more successfully than observations with recorded diabetes in this dataset. Precision is `r fmt_pct(precision)`.
+
+# Results and discussion
+
+The original analysis indicates statistically significant positive adjusted associations for glucose, BMI and age. Insulin and blood pressure do not meet the 5% significance threshold after adjustment for the other predictors. The classification results demonstrate the importance of examining sensitivity and specificity in addition to accuracy, particularly when the classes are unequal.
+
+**Technical summary:** A binary logistic regression model was fitted using five predictors. Adjusted odds ratios and profile-likelihood confidence intervals quantify the fitted associations. The classification metrics describe apparent (in-sample) performance only.
+
+**Non-technical summary:** The statistical model found patterns in the recorded medical and demographic measurements that were associated with diabetes status. It classified many observations correctly, but missed some recorded diabetes cases. More testing would be necessary before the findings could support practical decisions.
+
+# Limitations and responsible data use
+
+- **Missing data:** Complete-case analysis excludes `r fmt_pct(n_removed/n_original)` of the original records. This reduces the sample size and may introduce selection bias if retained and excluded records differ systematically. The missing-data mechanism was not investigated.
+- **In-sample evaluation:** The same data were used for model fitting and classification. The accuracy and other metrics may be optimistic; no independent test set or cross-validation was used in the original analysis.
+- **Population and generalizability:** The dataset represents a specific study population of female participants. Results cannot automatically be generalized to other populations.
+- **Model assumptions and specification:** The original model assumes a linear relationship between continuous predictors and log-odds, independent observations, and an appropriately specified model. These assumptions, multicollinearity, calibration and alternative predictor sets were not formally evaluated here.
+- **Association versus causation:** The observational analysis does not establish causal effects or prospective risk.
+- **Privacy and appropriate use:** Only aggregate findings are displayed. Confirm permission to share data and group coursework before publication. This analysis is educational and is not validated for clinical use.
+
+Future work could examine missingness, compare alternative model specifications, and assess discrimination and calibration using held-out data or cross-validation. These extensions are suggestions, not results of the original project.
+
+# Conclusion
+
+This project demonstrates the use of binary logistic regression, maximum likelihood estimation, adjusted odds ratios, confidence intervals and classification metrics in R. The original fitted model identifies associations with recorded diabetes status, while the limitations highlight the need for careful interpretation and independent validation.
+
+# Reproducibility and acknowledgements
+
+- **Data:** Pima Indians Diabetes Database (Kaggle, as identified in the original course report). Exact source URL and redistribution permissions should be verified before sharing the CSV publicly.
+- **Course:** Categorical Data Analysis, Department of Statistics, College of Science, Sultan Qaboos University.
+- **Project credit:** This report is a portfolio adaptation of collaborative coursework. Acknowledge the original teammate with their permission before public release; do not represent the group analysis as solely individual work.
+- **AI assistance:** ChatGPT assisted with R Markdown conversion, formatting, visualizations, and refinement of statistical interpretations. The original model and cleaning approach were retained. The author should run the report, verify the outputs, and review this declaration before publishing.
+
+```{r session-info, echo=FALSE}
+sessionInfo()
+```
