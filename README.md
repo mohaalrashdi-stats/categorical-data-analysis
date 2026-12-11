@@ -1,4 +1,7 @@
 # Diabetes Status: A Binary Logistic Regression Analysis
+## Interactive Report
+
+[View the Full Statistical Analysis](https://mohaalrashdi-stats.github.io/categorical-data-analysis/diabetes_analysis.html)
 
 ![Language](https://img.shields.io/badge/Language-R-276DC3)
 ![Report](https://img.shields.io/badge/Report-R%20Markdown-2C6E91)
